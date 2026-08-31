@@ -1,7 +1,14 @@
-"""End-to-end tests for the TechTalk-style exchange architecture."""
+"""End-to-end tests for the exchange wiring."""
 
 import time
 import unittest
+
+try:
+    from ._bootstrap import ensure_project_root
+except ImportError:
+    from _bootstrap import ensure_project_root
+
+ensure_project_root()
 
 from orderbook import Exchange, MarketDataFeed, QuantFirm, Side
 from orderbook.messages import BookUpdate, Cancel, TradePrint

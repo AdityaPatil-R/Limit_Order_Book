@@ -1,21 +1,15 @@
-"""Concurrency stress: many firms hammer the exchange in parallel.
-
-The point of these tests is to demonstrate that:
-
-* the engine serializes correctly under contention (no lost orders,
-  no double fills),
-* fills delivered to firms always balance (every share bought has a
-  share sold at the same price), and
-* the public tape's total volume agrees with the firms' private
-  fills.
-
-Conservation laws are nice because they catch a wide class of races
-without having to predict the exact interleaving.
-"""
+"""Concurrency stress tests for the exchange"""
 
 import random
 import threading
 import unittest
+
+try:
+    from ._bootstrap import ensure_project_root
+except ImportError:
+    from _bootstrap import ensure_project_root
+
+ensure_project_root()
 
 from orderbook import Exchange, MarketDataFeed, QuantFirm
 
@@ -33,9 +27,7 @@ class ConcurrencyTest(unittest.TestCase):
                 f.start()
 
             def trader(firm: QuantFirm, n: int) -> None:
-                # Mix bids and asks around a $100 mid so plenty of
-                # them will cross. Quantities are small enough that
-                # most orders fill cleanly.
+                # Mix bids and asks around a $100 mid so plenty of them will cross
                 for _ in range(n):
                     side = random.choice(["buy", "sell"])
                     price = 100.00 + random.choice([-1, 0, 1])
@@ -68,11 +60,10 @@ class ConcurrencyTest(unittest.TestCase):
                     else:
                         total_resting_qty += fill.quantity
 
-            # Every aggressor share has a matching resting share.
+            # Every aggressor share has a matching resting share
             self.assertEqual(total_aggressor_qty, total_resting_qty)
 
-            # The public tape's session volume equals one side
-            # (each trade prints exactly once on the multicast bus).
+            # The public tape's session volume should equal one side of fills
             self.assertEqual(feed.session_volume("ABC"), total_aggressor_qty)
 
             for f in firms:

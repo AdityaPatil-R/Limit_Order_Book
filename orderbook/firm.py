@@ -1,13 +1,4 @@
-"""Quant firm participant.
-
-The talk's matching engine never talks directly to an arbitrary client.
-Clients connect to a *port* process, the port owns sequencing and flow
-control, and the firm receives private messages back on its topic.
-
-``QuantFirm`` is the ergonomic Python wrapper around that setup. It can
-send bids/offers and cancels, submit small batches, and maintain a local
-view of its acks/fills/rejects from the port inbox.
-"""
+"""Convenience wrapper used by simulated trading firms."""
 
 import itertools
 import threading
@@ -169,12 +160,7 @@ class QuantFirm:
         builder.submit()
 
     def submit_batch(self, operations: List[Tuple[str, Tuple[Any, ...]]]) -> None:
-        """Submit prepared operations sequentially through the port.
-
-        This models the user's batching requirement: the firm can hand a
-        batch to the port at once, but the exchange still observes an
-        ordered stream of normal new/cancel transactions.
-        """
+        """Submit prepared operations through the port in order."""
 
         for kind, args in operations:
             if kind == "new":

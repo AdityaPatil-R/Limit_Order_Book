@@ -1,21 +1,7 @@
-"""External market data feed.
+"""External market-data subscriber.
 
-In the JX architecture this is one of the subscribers hanging off the
-multicast bus. The talk frames market data as "an anonymized, and
-slightly filtered version of the raw transactions ... he's just showing
-you the transaction log as it happens, so that you can build your own
-copy of the market and follow along."
-
-So that is exactly what this feed does: it does **not** depend on the
-engine pushing it a pre-computed book. It consumes the engine's
-canonical output stream (``OrderAck`` / ``CancelAck`` for the book,
-``TradePrint`` for the tape) and *reconstructs* its own order book by
-replaying those transactions through the same deterministic matching
-rules — the state-machine-replication idea applied to a downstream
-consumer. The engine neither knows nor cares how many feeds exist.
-
-Trade prints are anonymized (no firm ids), matching the talk's note
-that market data "hide[s] some of the names."
+The feed rebuilds its own book from the engine's accepted order/cancel
+stream and keeps a short public tape of anonymized trade prints.
 """
 
 import itertools
@@ -33,22 +19,16 @@ from .types import PUBLISHER_ENGINE, OrderType
 class MarketDataFeed:
     def __init__(self, exchange: Exchange) -> None:
         self._sink = exchange.subscribe()
-        # Our own reconstruction of each symbol's book, built purely from
-        # the engine's transaction stream.
         self._books: Dict[str, OrderBook] = {}
         self._locate_symbol: Dict[int, str] = {}
         self._trade_ids = itertools.count(1)
         self._last_seq = 0
-        # Symbol -> list of recent prints (cap to avoid unbounded growth
-        # in long-running demos).
+        # Keep recent prints bounded; session volume is tracked separately.
         self._tape: Dict[str, List[TradePrint]] = {}
         self._lock = threading.Lock()
         self._running = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._tape_cap = 1024
-        # Per-symbol session volume — survives the tape buffer cap so
-        # callers can still ask "how many ABC shares traded today?"
-        # even after the recent-prints buffer has rolled.
         self._session_volume: Dict[str, int] = {}
 
     def start(self) -> None:
@@ -80,7 +60,7 @@ class MarketDataFeed:
     def top_of_book(
         self, symbol: str
     ) -> Tuple[Optional[Tuple[Price, int]], Optional[Tuple[Price, int]]]:
-        """Return ``(best_bid, best_ask)`` from our reconstructed view."""
+        """Return ``(best_bid, best_ask)`` from the reconstructed view."""
         with self._lock:
             book = self._books.get(symbol)
             if book is None:
@@ -89,7 +69,7 @@ class MarketDataFeed:
             return (bids[0] if bids else None), (asks[0] if asks else None)
 
     def book(self, symbol: str, depth: int = 5) -> Optional[BookUpdate]:
-        """Synthesize a depth snapshot of our reconstructed book."""
+        """Return a depth snapshot from the reconstructed book."""
         with self._lock:
             book = self._books.get(symbol)
             if book is None:
@@ -129,7 +109,7 @@ class MarketDataFeed:
     def _handle(self, msg) -> None:
         if getattr(msg, "publisher_id", None) != PUBLISHER_ENGINE:
             return
-        # De-dup / ordering guard against any replayed traffic.
+        # Ignore older replay traffic if this subscriber is already caught up.
         seq = getattr(msg, "global_sequence", None)
         if seq is not None:
             if seq <= self._last_seq:
@@ -171,8 +151,6 @@ class MarketDataFeed:
             ),
             expires_at_ns=msg.expires_at_ns,
         )
-        # Replay the same matching the engine performed; any resting
-        # counterparties that fully fill drop out of our book here.
         trades = book.match(order, lambda: next(self._trade_ids), msg.timestamp_ns)
         for trade in trades:
             if trade.resting_remaining == 0:

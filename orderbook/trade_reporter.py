@@ -1,21 +1,6 @@
-"""Trade Reporter.
-
-From the talk:
-
-    We need a trade reporter so that when transactions happen, we
-    go to a trade reporting facility, and we tell them that these
-    happened. And we want those to happen, again, on parity with all
-    the rest of these.
-
-A simple subscriber that watches the public tape (TradePrint) and
-logs every print, ready to be forwarded to a regulatory trade-
-reporting facility (TRF) in a real deployment. We expose it as a
-distinct named consumer rather than rolling it into MarketDataFeed
-because the talk's diagram lists it as its own box.
-"""
+"""Subscriber that keeps a simple log of trade prints."""
 
 import threading
-import time
 from typing import List, Optional
 
 from .messages import TradePrint

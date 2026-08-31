@@ -1,8 +1,16 @@
-"""JaneStreetTDOE primer tests for the per-symbol order book."""
+"""Unit tests for the per-symbol order book."""
 
 import itertools
 import unittest
 from decimal import Decimal
+
+try:
+    from ._bootstrap import ensure_project_root
+except ImportError:
+    from _bootstrap import ensure_project_root
+
+ensure_project_root()
+
 from orderbook.book import OrderBook, price_to_ticks
 from orderbook.order import Order
 from orderbook.types import OrderType, Side

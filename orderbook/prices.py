@@ -1,4 +1,4 @@
-"""Exact price normalization for the exchange protocol."""
+"""Price normalization helpers."""
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Union
@@ -10,7 +10,7 @@ TICK_SIZE = Decimal("0.01")
 
 
 def normalize_price(price: PriceInput) -> Price:
-    """Convert an input price to the canonical one-cent Decimal grid."""
+    """Convert input into the exchange's one-cent Decimal grid."""
     try:
         value = price if isinstance(price, Decimal) else Decimal(str(price))
     except (InvalidOperation, ValueError) as exc:
@@ -18,9 +18,10 @@ def normalize_price(price: PriceInput) -> Price:
 
     if not value.is_finite():
         raise ValueError(f"price must be finite (got {price!r})")
+    
     return value.quantize(TICK_SIZE, rounding=ROUND_HALF_UP)
 
 
 def price_to_ticks(price: PriceInput) -> int:
-    """Map a price to its exact integer-cent level key."""
+    """Map a price to an integer-cent level key."""
     return int(normalize_price(price) / TICK_SIZE)

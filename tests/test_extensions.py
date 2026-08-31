@@ -1,7 +1,14 @@
-"""Tests for TechTalk sidecars: Cancel Fairy, Drop Port, and rendering."""
+"""Tests for sidecar subscribers and rendering helpers."""
 
 import time
 import unittest
+
+try:
+    from ._bootstrap import ensure_project_root
+except ImportError:
+    from _bootstrap import ensure_project_root
+
+ensure_project_root()
 
 from orderbook import DropPort, Exchange, OrderType, QuantFirm
 from orderbook.viz import render_ladder, render_tape, render_two_column

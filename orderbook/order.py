@@ -1,4 +1,4 @@
-"""Order and Trade records held inside the matching engine."""
+"""Order and trade records used by the matching engine."""
 
 from dataclasses import dataclass, field
 from typing import Optional
@@ -28,8 +28,10 @@ class Order:
         self.price = normalize_price(self.price)
         if self.quantity <= 0:
             raise ValueError(f"order quantity must be positive (got {self.quantity})")
+        
         if self.price <= 0:
             raise ValueError(f"order price must be positive (got {self.price})")
+        
         self.remaining_quantity = self.quantity
 
     @property
@@ -45,14 +47,13 @@ class Order:
             raise ValueError(
                 f"order {self.order_locate} cannot fill {qty} (remaining {self.remaining_quantity})"
             )
+        
         self.remaining_quantity -= qty
 
 
 @dataclass(frozen=True)
 class Trade:
-    """Internal trade tuple. Each port gets its own Execution message
-    derived from this; the public TradePrint is the anonymized view.
-    """
+    """Trade details captured at fill time."""
 
     trade_id: int
     symbol: str
@@ -66,8 +67,6 @@ class Trade:
     aggressor_firm: str
     resting_firm: str
     aggressor_side: Side
-    # Remaining quantity on each side *after* this fill was applied.
-    # Captured at fill time so a multi-level sweep reports the correct
-    # running remainder on every Execution, not just the final one.
+    # Remaining quantity on each side after this fill was applied.
     aggressor_remaining: int
     resting_remaining: int

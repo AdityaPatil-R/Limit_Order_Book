@@ -1,32 +1,18 @@
-"""Throughput benchmark for the matching engine.
-
-Runs a synthetic order flow through the engine and reports orders/sec
-end to end (from client thread through port forwarding into the
-engine, through the matcher, out as ack/fill messages).
-
-The Python overhead means we're not going to hit the millions-of-msgs/sec
-numbers a C++ engine gets, but the benchmark is useful to compare
-configurations and to confirm we don't have a pathological hotspot.
-
-Run with::
-
-    python3 benchmark.py
-"""
+"""Small throughput benchmark for the matching engine."""
 
 import random
 import threading
 import time
 
-from orderbook import Exchange, OrderType, QuantFirm
+from orderbook import Exchange, QuantFirm
 
 
-def run(n_firms: int = 4, 
-        orders_per_firm: int = 20_000) -> None:
+def run(num_firms: int = 4, orders_per_firm: int = 20_000) -> None:
     random.seed(0)
-    print(f"running benchmark: {n_firms} firms x {orders_per_firm} orders")
+    print(f"running benchmark: {num_firms} firms x {orders_per_firm} orders")
 
     with Exchange() as ex:
-        firms = [QuantFirm(f"F{i}", ex) for i in range(n_firms)]
+        firms = [QuantFirm(f"F{i}", ex) for i in range(num_firms)]
         for f in firms:
             f.start()
 
@@ -54,7 +40,7 @@ def run(n_firms: int = 4,
         ex.wait_idle(timeout=60.0)
         elapsed = time.perf_counter() - start
 
-        total = n_firms * orders_per_firm
+        total = num_firms * orders_per_firm
         print(
             f"  {total} orders matched in {elapsed:.2f}s "
             f"({total / elapsed:,.0f} orders/sec)"

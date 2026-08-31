@@ -1,36 +1,10 @@
-"""Client Port.
-
-In the talk the port is a separate process/box, not just "a TCP port
-on the matching engine machine." Each port:
-
-* presents a connection (FIX-like in real life; a Python API here)
-  to one or more firm clients;
-* owns a **topic** on the multicast bus — its port id;
-* maintains the next sequence number it will propose on that topic;
-* enforces token (client_order_id) uniqueness for the trading day;
-* keeps a ``client_order_id -> order_locate`` table so cancels can be
-  sent with the engine's "cheat code" (the locate);
-* enforces flow control: **one in-flight transaction at a time**.
-  The talk: *"Those ports can only do a single transaction at a
-  time, one unacknowledged transaction in flight."* New calls from
-  the firm block (or are queued up) until the current transaction
-  is resolved.
-
-The port subscribes to the multicast bus to see the engine's echoes.
-When it sees an Ack/Exec/CancelAck/CancelReject on its topic, it
-considers the in-flight transaction resolved and unblocks the next
-one. Sequence-number collisions (the talk's "rollback" scenario) are
-handled here too: if the port proposed seq N for one thing but the
-engine published a different transaction at seq N (e.g. an execution
-arrived on the port's topic first), the port detects the mismatch,
-applies the engine's transaction, and re-proposes with seq N+1.
-"""
+"""Client-facing port that sequences messages onto the bus."""
 
 import queue
 import threading
 import time
 from dataclasses import replace
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from .bus import MulticastBus
 from .messages import (
@@ -45,80 +19,67 @@ from .messages import (
     is_engine_originated,
 )
 from .prices import PriceInput, normalize_price
-from .types import PUBLISHER_ENGINE, Side
+from .types import Side
 
 
 class TokenReused(Exception):
-    pass
+    """Raised when a client_order_id is reused on the same port."""
 
 
 class ClientPort:
+    """Port process for one topic on the exchange bus."""
+
     def __init__(self, port_id: str, bus: MulticastBus) -> None:
         self.port_id = port_id
         self._bus = bus
         self._sink = bus.subscribe()
 
-        # Topic state. The port proposes the NEXT seq when it sends.
         self._next_proposed_seq = 1
         self._seq_lock = threading.Lock()
 
-        # Token uniqueness for the trading day.
         self._used_tokens: set = set()
 
-        # Locate cache. client_order_id -> order_locate (or -1 if open
-        # but unacked yet).
         self._locates: Dict[str, int] = {}
-        # Reverse: locate -> client_order_id (so we can route fills /
-        # cancel-acks back even when only the locate is known).
         self._locate_to_client: Dict[int, str] = {}
         self._state_lock = threading.Lock()
 
-        # Serializes senders so the "one unacknowledged transaction in
-        # flight" rule holds even when multiple firm threads share a
-        # port: the wait-for-idle / reserve-seq / mark-inflight sequence
-        # must be atomic, otherwise two senders can both slip through.
         self._send_lock = threading.Lock()
 
-        # One in-flight transaction at a time.
         self._inflight_seq: Optional[int] = None
         self._inflight_msg: Optional[Any] = None
         self._inflight_done = threading.Event()
-        self._inflight_done.set()  # initially nothing in flight
+        self._inflight_done.set()
 
-        # Firm-side delivery: one inbox per registered firm so the
-        # QuantFirm thread can drain at its own pace.
         self._firm_inboxes: Dict[str, "queue.Queue[Any]"] = {}
         self._inbox_lock = threading.Lock()
 
-        # The port also lets the user wait for a specific
-        # client_order_id to land an ack — see :meth:`await_ack`.
         self._cond = threading.Condition()
-        self._acked: Dict[str, int] = {}  # client_order_id -> locate
-        self._rejected: Dict[str, str] = {}  # client_order_id -> reason
+        self._acked: Dict[str, int] = {}
+        self._rejected: Dict[str, str] = {}
 
         self._running = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
-    # ---------------------------------------------------------- lifecycle
-
     def start(self) -> None:
         if self._thread is not None:
             return
+
         self._running.set()
         self._thread = threading.Thread(
-            target=self._read_loop, name=f"ClientPort[{self.port_id}]", daemon=True
+            target=self._read_loop,
+            name=f"ClientPort[{self.port_id}]",
+            daemon=True,
         )
         self._thread.start()
 
     def stop(self) -> None:
         if self._thread is None:
             return
+
         self._running.clear()
         self._sink.put(None)
         self._thread.join(timeout=2.0)
         self._thread = None
-
-    # ----------------------------------------------------- firm registration
 
     def register_firm(self, firm_id: str) -> "queue.Queue[Any]":
         with self._inbox_lock:
@@ -127,8 +88,6 @@ class ClientPort:
                 inbox = queue.Queue()
                 self._firm_inboxes[firm_id] = inbox
             return inbox
-
-    # ----------------------------------------------------------- public send
 
     def send_new(
         self,
@@ -141,12 +100,6 @@ class ClientPort:
         expires_at_ns: Optional[int] = None,
         timeout: float = 5.0,
     ) -> int:
-        """Submit a NEW. Blocks until the previous transaction is
-        resolved (one-in-flight). Returns the proposed topic seq.
-
-        Token uniqueness is enforced here, before anything is put on
-        the bus — exactly the role the talk gives to the port.
-        """
         with self._send_lock:
             self._claim_token(client_order_id)
             self._wait_inflight(timeout)
@@ -166,6 +119,7 @@ class ClientPort:
             )
             with self._state_lock:
                 self._locates[client_order_id] = -1
+
             self._mark_inflight(proposed_seq, msg)
             self._bus.publish(msg)
             return proposed_seq
@@ -268,7 +222,6 @@ class ClientPort:
     def _handle(self, msg: Any) -> None:
         self._observe_topic_sequence(getattr(msg, "topic_sequence", 0))
 
-        # Bookkeeping for engine-published events on our topic.
         if isinstance(msg, OrderAck):
             with self._state_lock:
                 self._locates[msg.client_order_id] = msg.order_locate
@@ -296,11 +249,8 @@ class ClientPort:
         elif isinstance(msg, Execution):
             self._fanout_to_firm(msg.firm_id, msg)
 
-        # Flow control and rollback. If the message at our proposed
-        # topic sequence is the ack/reject for our transaction, we are
-        # done. If it is some other engine event (usually an execution
-        # against one of our resting orders), then our proposal lost the
-        # race; re-propose it at the next topic sequence.
+        # An execution can consume the sequence number we were about to use.
+        # In that case, re-send the in-flight request at the next sequence.
         self._resolve_or_retry(msg)
 
     # ----------------------------------------------------- one-in-flight ops
@@ -322,10 +272,7 @@ class ClientPort:
         self._inflight_done.clear()
 
     def _clear_inflight(self, seq: int) -> None:
-        # Only clear if THIS is the in-flight we tracked. Engine echoes
-        # may arrive on our topic for other reasons (e.g. asynchronous
-        # executions hitting our resting orders) — we shouldn't unblock
-        # the next send for those.
+        # Only the response to the current in-flight message opens the gate.
         if self._inflight_seq == seq:
             self._inflight_seq = None
             self._inflight_msg = None

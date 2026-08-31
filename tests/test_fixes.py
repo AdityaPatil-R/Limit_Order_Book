@@ -1,18 +1,16 @@
-"""Regression tests for the bugs fixed in the fidelity pass.
-
-Each test pins one previously-broken behavior:
-
-* per-fill ``remaining_quantity`` on a multi-level sweep,
-* the Cancel Fairy's stale-locate (ABA) guard,
-* thread-safe snapshot reads during live matching,
-* one-transaction-in-flight under concurrent senders sharing a port,
-* the passive engine / market-data feed reconstructing GTT orders.
-"""
+"""Regression tests for tricky order-book edge cases."""
 
 import heapq
 import threading
 import time
 import unittest
+
+try:
+    from ._bootstrap import ensure_project_root
+except ImportError:
+    from _bootstrap import ensure_project_root
+
+ensure_project_root()
 
 from orderbook import Exchange, MarketDataFeed, OrderType, QuantFirm, Side
 from orderbook.bus import MulticastBus
@@ -88,9 +86,7 @@ class SnapshotThreadSafetyTest(unittest.TestCase):
 
 class OneInFlightSharedPortTest(unittest.TestCase):
     def test_concurrent_senders_on_one_port_all_ack(self) -> None:
-        # Two firms share a single port id, so their sends contend on the
-        # same one-in-flight gate. Every order must still be accepted and
-        # come to rest exactly once.
+        # Two firms share one port, so their sends contend on the same gate.
         with Exchange() as ex:
             a = QuantFirm("A", ex, port_id="SHARED")
             b = QuantFirm("B", ex, port_id="SHARED")
@@ -101,8 +97,10 @@ class OneInFlightSharedPortTest(unittest.TestCase):
 
                 t1 = threading.Thread(target=trade, args=(a, 1000.0), daemon=True)
                 t2 = threading.Thread(target=trade, args=(b, 2000.0), daemon=True)
-                t1.start(); t2.start()
-                t1.join(); t2.join()
+                t1.start()
+                t2.start()
+                t1.join()
+                t2.join()
                 ex.wait_idle(timeout=10.0)
 
                 # 80 distinct, non-crossing asks -> 80 resting levels.

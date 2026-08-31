@@ -1,47 +1,16 @@
-"""Primary Matching Engine.
+"""Primary matching engine.
 
-Same shape as the JX talk's matching engine: one process, one thread,
-the sole authority for all state changes. The engine subscribes to
-the multicast bus; ports publish inbound transactions, and the
-engine echoes acks/executions/rejects back on the same bus.
-
-Protocol pieces this engine implements:
-
-* **Per-topic sequence numbers.** Each port owns a topic identified
-  by its port_id. The port maintains a running ``topic_sequence``
-  and proposes the next number on every transaction it sends. The
-  engine keeps its own ``expected_topic_seq[topic]``; mismatches are
-  dropped on the floor silently (no NACK), exactly as the talk
-  describes: *"is four the next sequence number for P1? No, it's
-  not. So what does the Matching Engine do? Nothing."*
-
-* **Global sequence numbers.** A monotonically increasing total
-  order assigned by the engine to every outbound message. This is
-  what retransmitters key off of.
-
-* **Locate numbers.** Orders live in a pre-allocated slab. The slab
-  index is the public order id and is what the port stores after
-  the ack — *"It's like a cheat code to find it really quick."*
-
-* **Cancel/Replace** as a single atomic transaction.
-
-* **Per-topic Execution echoes.** A trade between two ports
-  produces two Execution messages on the wire, one per topic, each
-  carrying that topic's next sequence number. The talk's slide
-  shows this: ``ME | P2 | 9 | sold 100@43.49`` and
-  ``ME | P1 | 4 | bought 100@43.49``.
-
-What is NOT here:
-* No state mutation outside the engine thread.
-* No matching logic in client_port.py — the engine is the only writer.
+This is the one writer for exchange state. Client ports publish new
+orders and cancels to the bus; the engine validates topic sequence
+numbers, mutates the right book, and publishes the resulting acks,
+fills, rejects, trade prints, and book updates.
 """
 
 import heapq
 import itertools
-import queue
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .book import OrderBook
 from .bus import MulticastBus
@@ -63,16 +32,7 @@ from .types import PUBLISHER_ENGINE, OrderType, Side
 
 
 class MatchingEngine:
-    """Active (primary) matching engine.
-
-    Constructed against a shared :class:`MulticastBus`. Calls
-    :meth:`start` to subscribe and spawn the worker thread. The
-    engine processes one inbound transaction at a time off its
-    multicast sink — there's no separate inbox queue, just the bus,
-    which keeps the system's data flow uniform (the talk emphasizes
-    that the matching engine "listens to the matching engine's
-    output" via the same multicast group).
-    """
+    """Active matching engine driven by one worker thread."""
 
     def __init__(
         self,
@@ -86,45 +46,31 @@ class MatchingEngine:
         self._sink = bus.subscribe()
         self._books: Dict[str, OrderBook] = {}
 
-        # Per-topic next-expected sequence number. We never write into
-        # this dict from anything but the engine thread.
+        # Per-port sequencing. Only the engine thread writes here.
         self._expected_topic_seq: Dict[str, int] = {}
 
-        # Pre-allocated order slab. ``_slab[i]`` is the live order at
-        # locate i, or None if free. ``_free`` holds reusable locates.
-        # Like the talk's pointer model — the locate is just an array
-        # index, and "de-referencing that and finding the order
-        # generally is a cache miss" is exactly the array indexing.
+        # Order locates are slab indexes; the public id doubles as an
+        # O(1) lookup key for cancels.
         self._slab: List[Optional[Order]] = [None] * slab_capacity
         self._free: List[int] = list(range(slab_capacity - 1, -1, -1))
-        # locate -> the symbol whose book it lives on (for O(1) cancel).
         self._locate_to_symbol: Dict[int, str] = {}
 
-        # Global sequence and trade ids.
         self._global_seq = itertools.count(1)
         self._trade_ids = itertools.count(1)
 
-        # Cancel Fairy heap — kept in the engine for replay safety, but
-        # the actual fairy threads live outside in cancel_fairy.py.
-        # Each entry is (deadline_ns, locate, gtt_id, port_id, firm_id).
-        # ``_gtt_live`` maps a locate to the gtt_id of the order that
-        # currently occupies it; an entry is only honored if it still
-        # matches. This defeats the ABA problem where a locate is freed
-        # and reused before the fairy reaps the original GTT order.
+        # GTT heap entries are (deadline_ns, locate, gtt_id, port_id, firm_id).
+        # The generation id prevents a recycled locate from being canceled.
         self._gtt_heap: List[Tuple[int, int, int, str, str]] = []
         self._gtt_live: Dict[int, int] = {}
         self._gtt_seq = itertools.count(1)
         self._gtt_lock = threading.Lock()
 
-        # Serializes book mutations (engine thread) against snapshot
-        # reads from other threads (Exchange.snapshot, LiveBookView).
-        # Uncontended on the hot path; the engine is the only writer.
+        # Snapshots can be read from other threads, so guard book access.
         self._book_lock = threading.Lock()
 
         self._book_depth = book_depth
         self._thread: Optional[threading.Thread] = None
         self._running = threading.Event()
-        # Telemetry.
         self.processed = 0
         self.dropped = 0  # topic-seq mismatches
 
@@ -168,17 +114,7 @@ class MatchingEngine:
             return len(self._gtt_live)
 
     def pop_due_gtts(self, now_ns: int) -> List[Tuple[int, int, int, str, str]]:
-        """Pop and return all *live* GTT entries whose deadline passed.
-
-        Called by the external Cancel Fairy(ies). The first fairy to
-        pop an entry "wins"; the others move on. This races correctly
-        because the heap pop is under the lock.
-
-        Stale entries — for orders that already left the book (filled or
-        cancelled), possibly with their locate reused — are discarded
-        here instead of being handed out, so a fairy never cancels the
-        wrong order via a recycled locate.
-        """
+        """Return live GTT orders whose deadline has passed."""
         due: List[Tuple[int, int, int, str, str]] = []
         with self._gtt_lock:
             while self._gtt_heap and self._gtt_heap[0][0] <= now_ns:
@@ -198,9 +134,7 @@ class MatchingEngine:
             try:
                 if msg is None:
                     return
-                # The engine only acts on port-originated transactions.
-                # Its own echoes show up on the bus too (we subscribed)
-                # but we ignore them — they don't change our state.
+                # Our own outbound messages come back through the bus.
                 if not is_port_originated(msg):
                     continue
                 with self._book_lock:
@@ -213,13 +147,8 @@ class MatchingEngine:
         topic = msg.topic
         expected = self._expected_topic_seq.get(topic, 1)
         if msg.topic_sequence != expected:
-            # Talk: "Nothing. He doesn't reject it, he doesn't knack it,
-            # he just drops it on the ground."
             self.dropped += 1
             return
-        # The port's proposal is now the canonical transaction at this
-        # topic sequence. Any fills generated by the engine will consume
-        # later sequence numbers on the affected topics.
         self._expected_topic_seq[topic] = expected + 1
 
         if isinstance(msg, NewOrder):
@@ -264,7 +193,7 @@ class MatchingEngine:
         self._slab[order_locate] = order
         self._locate_to_symbol[order_locate] = msg.symbol
 
-        # 1) Ack on the port's topic with that topic's next seq.
+        # Acknowledge before matching so the client learns its locate.
         self._emit(
             OrderAck(
                 publisher_id=self._identity,
@@ -282,13 +211,11 @@ class MatchingEngine:
             )
         )
 
-        # 2) Match. Each Trade fans out to two Execution messages — one
-        # per affected topic, each carrying that topic's next seq.
+        # Then match against resting liquidity. Each trade creates one
+        # fill for the aggressor and one for the resting order.
         trades = book.match(order, self._next_trade_id, now)
         for trade in trades:
             self._emit_executions(trade, now)
-            # Resting order may have been fully filled and popped from
-            # the book during matching; reclaim its slab slot.
             resting = self._slab[trade.resting_locate]
             if resting is not None and resting.is_filled:
                 self._free_locate(trade.resting_locate)
@@ -306,8 +233,6 @@ class MatchingEngine:
                 )
             )
 
-        # 3) Rest unfilled portion (LIMIT or GTT). The talk's order
-        # types are limit-flavored — anything left over goes on the book.
         if not order.is_filled:
             book.rest(order)
             if order.order_type is OrderType.GTT and order.expires_at_ns is not None:
@@ -325,7 +250,6 @@ class MatchingEngine:
                         ),
                     )
         else:
-            # Order fully filled by the match — free its slab slot.
             self._free_locate(order.order_locate)
 
         self._publish_book(book, now)
@@ -407,14 +331,7 @@ class MatchingEngine:
         self._publish_book(book, now)
 
     def _on_cancel_replace(self, msg: CancelReplace) -> None:
-        """Atomic cancel+new.
-
-        The talk: "There're some cancel/replaces, which are a
-        combination of those two." We treat it exactly as that: try
-        the cancel; if it succeeds, fall through to the new-order
-        flow. The new order gets the same topic_sequence we already
-        advanced for this CancelReplace.
-        """
+        """Apply cancel and replacement legs as one accepted request."""
         now = time.time_ns()
         order = self._lookup(msg.cancel_locate)
         if order is None:
@@ -492,8 +409,7 @@ class MatchingEngine:
         )
         self._publish_book(book, now)
 
-        # The replacement leg is a second canonical topic event caused
-        # by the exchange, so it consumes the next sequence number.
+        # The replacement leg consumes the next sequence on the same topic.
         synth_new = NewOrder(
             publisher_id=msg.publisher_id,
             topic=msg.topic,
@@ -512,8 +428,7 @@ class MatchingEngine:
 
     def _alloc_locate(self) -> int:
         if not self._free:
-            # Grow the slab. A real exchange would refuse — they
-            # pre-size for the day. We grow for convenience.
+            # Grow for demos/tests rather than rejecting once capacity is hit.
             n = len(self._slab)
             self._slab.extend([None] * n)
             self._free.extend(range(2 * n - 1, n - 1, -1))
@@ -523,9 +438,7 @@ class MatchingEngine:
         self._slab[locate] = None
         self._locate_to_symbol.pop(locate, None)
         self._free.append(locate)
-        # Invalidate any pending GTT entry for this locate. The heap
-        # entry stays (lazy), but it will be discarded when due because
-        # the gtt_id no longer matches.
+        # Heap entries are removed lazily, so mark this locate stale.
         with self._gtt_lock:
             self._gtt_live.pop(locate, None)
 
@@ -535,7 +448,7 @@ class MatchingEngine:
         return None
 
     def _next_topic_seq(self, topic: str) -> int:
-        """Reserve and return the next seq for ``topic`` on the bus."""
+        """Reserve the next engine-authored sequence for a topic."""
         s = self._expected_topic_seq.get(topic, 1)
         self._expected_topic_seq[topic] = s + 1
         return s
@@ -558,9 +471,6 @@ class MatchingEngine:
         return next(self._trade_ids)
 
     def _emit_executions(self, trade: Trade, now_ns: int) -> None:
-        # Remaining quantities are captured per-fill in the Trade, so a
-        # multi-level sweep reports the correct running remainder on each
-        # Execution rather than the final value on all of them.
         self._emit(
             Execution(
                 publisher_id=self._identity,
@@ -578,7 +488,6 @@ class MatchingEngine:
                 trade_id=trade.trade_id,
             )
         )
-        # Resting side
         self._emit(
             Execution(
                 publisher_id=self._identity,

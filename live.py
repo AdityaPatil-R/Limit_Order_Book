@@ -1,17 +1,4 @@
-"""Live CLI visualization of the order book.
-
-Runs the JXPY exchange with a handful of firms producing synthetic
-order flow, and repaints two symbols' books in the terminal a few
-times per second. Pass ``--layout ladder`` for the TechTalk-style
-ladder view; default is the Jane Street primer two-column view.
-
-Usage::
-
-    python3 live.py                  # two-column view
-    python3 live.py --layout ladder  # ladder view
-
-Ctrl-C exits.
-"""
+"""Live terminal view for the demo exchange."""
 
 import argparse
 import random
@@ -32,7 +19,6 @@ def trader_loop(firm: QuantFirm, symbols, stop_event: threading.Event, seed: int
         action = rng.random()
         qty = rng.randint(1, 8)
         if action < 0.15:
-            # A GTT order that the Cancel Fairy will reap in ~5s.
             price = round(mid + rng.uniform(-2, 2), 2)
             firm.buy(
                 symbol,

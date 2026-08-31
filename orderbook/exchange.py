@@ -1,18 +1,4 @@
-"""Exchange facade.
-
-Owns:
-
-* a single :class:`MulticastBus`;
-* the primary :class:`MatchingEngine`;
-* the population of :class:`ClientPort`s, one per port id;
-* the always-on auxiliary applications named in the talk:
-  :class:`Retransmitter`, :class:`TradeReporter`, the racing
-  :class:`CancelFairy`s, and the :class:`PassiveMatchingEngine`.
-
-All of these are wired off the same bus. The talk's diagram shows
-exactly this — a single multicast group with the matching engine and
-every downstream box subscribed in parallel.
-"""
+"""Small facade that wires the exchange components together."""
 
 import threading
 from typing import Dict, List, Optional
@@ -46,8 +32,7 @@ class Exchange:
         self._ports: Dict[str, ClientPort] = {}
         self._ports_lock = threading.Lock()
 
-        # Auxiliary components — all hang off the bus, just like the
-        # talk's diagram.
+        # Sidecar subscribers used by the demos and tests.
         self.retransmitters: List[Retransmitter] = [
             Retransmitter(self.bus, identity=f"RX{i}") for i in range(n_retransmitters)
         ]
@@ -67,8 +52,7 @@ class Exchange:
     # ----------------------------------------------------------- lifecycle
 
     def start(self) -> None:
-        # Start subscribers BEFORE the primary so they don't miss any
-        # of its outbound messages once port traffic begins.
+        # Bring up subscribers first so they are listening before traffic starts.
         for rx in self.retransmitters:
             rx.start()
         if self.trade_reporter is not None:
@@ -126,13 +110,7 @@ class Exchange:
         return self.bus.subscribe()
 
     def wait_idle(self, timeout: float = 5.0) -> None:
-        """Block until the bus has drained.
-
-        We do this by checking every subscriber's queue. The
-        retransmitter / trade-reporter / passive-engine threads
-        all use queue.task_done so they participate in the wait.
-        Ports also expose ``wait_drained``.
-        """
+        """Block until every subscriber queue has drained."""
         import time as _time
 
         deadline = _time.monotonic() + timeout

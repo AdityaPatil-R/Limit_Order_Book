@@ -1,16 +1,4 @@
-"""End-to-end demo: three firms trade ABC and XYZ concurrently.
-
-Walks through the lifecycle described in JaneStreetTDOE.txt and
-TechTalk.txt:
-
-* the venue starts up with a single matching engine and a multicast
-  market-data feed,
-* three quant firms connect on their own ports and submit a mix of
-  single orders, batches, and cancels from independent threads,
-* the engine routes acks/fills back to each firm and prints the
-  public tape to the feed,
-* we print the resulting book and per-firm activity at the end.
-"""
+"""End-to-end demo with a few firms trading two symbols."""
 
 import random
 import threading

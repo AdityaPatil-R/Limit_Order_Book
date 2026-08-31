@@ -1,29 +1,4 @@
-"""Command-line rendering of the order book.
-
-Two view layouts are supported, both lifted directly from the
-reference materials:
-
-* :func:`render_two_column` — the layout used throughout
-  ``JaneStreetTDOE.txt``: bid quantity / bid price | ask price / ask
-  quantity. Best-priced level at the top, less-aggressive levels
-  below. Reads left-to-right like a tape.
-
-* :func:`render_ladder` — the layout from ``TechTalk.txt``
-  ("ladder view") where every visible price has its own row and bids
-  / asks share the centre column. Sales sit above bids; the touch
-  (best bid / best ask) is the natural visual break in the middle.
-
-The plain :func:`render_tape` prints the last N trade prints.
-
-:class:`LiveBookView` ties them together: it subscribes to the
-multicast bus, snapshots the engine each frame, clears the terminal
-with ANSI escape codes, and redraws. It is meant for the
-``live.py`` demo, but you can equally well plug it into any
-``Exchange`` instance.
-
-Everything in this module is read-only on the engine and avoids the
-matching path entirely.
-"""
+"""Terminal rendering helpers for snapshots and trade prints."""
 
 import shutil
 import sys
@@ -37,7 +12,7 @@ from .prices import Price
 from .types import Side
 
 
-# ---- ANSI helpers --------------------------------------------------------
+# ANSI helpers
 
 _RESET = "\033[0m"
 _BOLD = "\033[1m"
@@ -57,7 +32,7 @@ def _color(text: str, code: str, enabled: bool = True) -> str:
     return f"{code}{text}{_RESET}"
 
 
-# ---- Static renderers ----------------------------------------------------
+# Static renderers 
 
 
 def render_two_column(
@@ -67,12 +42,7 @@ def render_two_column(
     levels: int = 10,
     color: bool = True,
 ) -> str:
-    """Render the book in the Jane Street primer two-column layout.
-
-    Bids best-first descending, asks best-first ascending. Rows are
-    aligned so reading downwards walks away from the touch on both
-    sides simultaneously.
-    """
+    """Render bid and ask depth side by side."""
     bids = list(bids)[:levels]
     asks = list(asks)[:levels]
     rows = max(len(bids), len(asks), 1)
@@ -111,17 +81,10 @@ def render_ladder(
     levels: int = 10,
     color: bool = True,
 ) -> str:
-    """Render the JX-talk ladder view.
-
-    One row per price. Asks above the touch, bids below. Each side's
-    quantity sits on its column; the centre column is the price.
-    Quantity bar widths give an at-a-glance sense of depth.
-    """
+    """Render one row per visible price level."""
     bids = list(bids)[:levels]
     asks = list(asks)[:levels]
-    max_qty = max(
-        (q for _, q in bids), default=0
-    ) or 1
+    max_qty = max((q for _, q in bids), default=0) or 1
     max_qty = max(max_qty, max((q for _, q in asks), default=0) or 1)
     bar_width = 14
 
@@ -197,16 +160,11 @@ def render_tape(
     return "\n".join(rows)
 
 
-# ---- Live view -----------------------------------------------------------
+# Live view 
 
 
 class LiveBookView:
-    """A redraw-in-place view of one or more symbols.
-
-    Subscribes to the exchange's multicast bus, keeps a rolling
-    trade-print buffer, and repaints the terminal every
-    ``frame_interval`` seconds with the latest top-of-book and tape.
-    """
+    """Redraw-in-place terminal view of one or more symbols."""
 
     def __init__(
         self,
@@ -236,8 +194,6 @@ class LiveBookView:
         self._running = threading.Event()
         self._reader: Optional[threading.Thread] = None
         self._painter: Optional[threading.Thread] = None
-
-    # ---------------------------------------------------------- lifecycle
 
     def start(self) -> None:
         if self._reader is not None:
@@ -274,8 +230,6 @@ class LiveBookView:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.stop()
-
-    # -------------------------------------------------------------- internal
 
     def _read_loop(self) -> None:
         while self._running.is_set():

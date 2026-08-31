@@ -1,11 +1,4 @@
-"""Drop port / clearing-firm subscriber.
-
-Drop ports in the TechTalk are separate consumers that need an arbitrary
-combination of participants' private activity, on parity with market
-data and trade reporting. Here that is a pure bus subscriber: it sees
-the same engine-originated stream as everyone else and filters the
-private messages for firms it clears.
-"""
+"""Subscriber for clearing-firm style private activity."""
 
 import threading
 import time

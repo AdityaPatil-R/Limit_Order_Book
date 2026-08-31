@@ -1,27 +1,5 @@
-"""Retransmitter.
+"""Subscriber that records engine messages for replay."""
 
-From the talk:
-
-    we add to that a series of retransmitters. And these are just
-    servers whose sole job is to record the messages that have been
-    seen. And if they missed the message identified by some sequence
-    number on the message, they ask each other. And if neither of
-    them has it, they can ask the Matching Engine, who does keep an
-    in memory copy of the messages that he's generated.
-
-The retransmitter subscribes to the multicast bus and keeps every
-engine-published message indexed by global_sequence. Any application
-can then ask :meth:`replay` to be brought back to current state from
-a known sequence number — which is what makes the
-*"shoot the application in the head and rebuild it"* property of
-state-machine replication work in practice.
-
-We run multiple instances by default. Subscribers picking which one
-to ask is left to them; here we just expose each as an independent
-recorder.
-"""
-
-import queue
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -61,12 +39,6 @@ class Retransmitter:
             try:
                 if msg is None:
                     return
-                # We record everything the engine put on the wire so
-                # late-joining subscribers (or a recovering passive
-                # engine) can replay it. We could record port-published
-                # transactions too — the talk's retransmitter does —
-                # but the engine's outbound stream is the canonical
-                # state-machine input for downstream applications.
                 if not is_engine_originated(msg):
                     continue
                 with self._lock:
@@ -76,14 +48,8 @@ class Retransmitter:
             finally:
                 self._sink.task_done()
 
-    # ---------------------------------------------------------------- query
-
     def replay(self, from_seq: int = 1) -> List[Any]:
-        """Return every recorded message with global_sequence >= from_seq.
-
-        The list is a snapshot at the moment of the call; messages
-        recorded after that won't appear.
-        """
+        """Return a snapshot of recorded messages from ``from_seq`` onward."""
         with self._lock:
             return [m for m in self._log if (m.global_sequence or 0) >= from_seq]
 
